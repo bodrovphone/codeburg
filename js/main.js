@@ -290,6 +290,81 @@ function initDeskWidget() {
 }
 
 // ============================================================================
+// 5b. Prices (live from OhMyDesk, with the old numbers as a fallback)
+// ============================================================================
+// These numbers are only a fallback. The real prices come from the
+// OhMyDesk public API (same call as live availability), so a price change
+// in OhMyDesk shows up here without editing this site.
+const PRICES = { day: 10, week: 40, flex: 75, flexDays: 10, month: 130, currency: 'EUR' };
+
+function formatPrice(amount) {
+  const n = Number(amount);
+  const text = Number.isInteger(n) ? String(n) : n.toFixed(2);
+  return PRICES.currency === 'EUR' ? text + '€' : text + ' ' + PRICES.currency;
+}
+
+function isPositiveNumber(value) {
+  return typeof value === 'number' && isFinite(value) && value > 0;
+}
+
+// Pick the main plan of a type: the one with the lowest sort order.
+function mainPlanVariant(variants, planType) {
+  const list = (variants || []).filter(v => v && v.planType === planType && isPositiveNumber(v.price));
+  list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  return list[0] || null;
+}
+
+// Reads only public prices from the OhMyDesk public availability answer.
+function extractLivePrices(availability) {
+  if (!availability) return null;
+  const org = availability.org || {};
+  const variants = availability.planVariants || [];
+  const day = mainPlanVariant(variants, 'day_pass');
+  const week = mainPlanVariant(variants, 'weekly');
+  const flex = mainPlanVariant(variants, 'flex');
+  const month = mainPlanVariant(variants, 'monthly');
+
+  const prices = {
+    day: day ? day.price : org.defaultPricePerDay,
+    week: week ? week.price : org.weeklyPlanPrice,
+    flex: flex ? flex.price : org.flexPlanPrice,
+    flexDays: flex && isPositiveNumber(flex.days) ? flex.days : org.flexPlanDays,
+    month: month ? month.price : org.monthlyPlanPrice,
+    currency: typeof org.currency === 'string' && org.currency ? org.currency : PRICES.currency,
+  };
+  return prices;
+}
+
+function applyLivePrices(prices) {
+  if (!prices || typeof prices !== 'object') return;
+  ['day', 'week', 'flex', 'flexDays', 'month'].forEach(key => {
+    if (isPositiveNumber(prices[key])) PRICES[key] = prices[key];
+  });
+  if (typeof prices.currency === 'string' && /^[A-Z]{3}$/.test(prices.currency)) {
+    PRICES.currency = prices.currency;
+  }
+
+  const cardKeys = { day: 'day', week: 'week', flex: 'flex', month: 'month' };
+  Object.keys(cardKeys).forEach(plan => {
+    const card = document.querySelector(`.pricing-card[data-plan="${plan}"]`);
+    if (!card) return;
+    const priceEl = card.querySelector('.pricing-price');
+    if (priceEl) priceEl.textContent = formatPrice(PRICES[cardKeys[plan]]);
+    if (plan === 'flex') {
+      const periodEl = card.querySelector('.pricing-period');
+      if (periodEl) periodEl.textContent = periodEl.textContent.replace(/\d+/, String(PRICES.flexDays));
+    }
+  });
+
+  document.querySelectorAll('[data-omd-price]').forEach(el => {
+    const key = el.getAttribute('data-omd-price');
+    if (isPositiveNumber(PRICES[key])) el.textContent = formatPrice(PRICES[key]);
+  });
+
+  if (typeof refreshStayCalculator === 'function') refreshStayCalculator();
+}
+
+// ============================================================================
 // 6. Interactive Stay Duration Calculator
 // ============================================================================
 function initStayCalculator() {
@@ -310,16 +385,16 @@ function initStayCalculator() {
     let cardIdx = 0; // Day pass
 
     if (days >= 16) {
-      recommended = 'Full Month Pass (130€) — Best Value!';
+      recommended = `Full Month Pass (${formatPrice(PRICES.month)}) — Best Value!`;
       cardIdx = 3; // Monthly
     } else if (days >= 8) {
-      recommended = 'Flex Desk 10-Day (75€)';
+      recommended = `Flex Desk ${PRICES.flexDays}-Day (${formatPrice(PRICES.flex)})`;
       cardIdx = 2; // Flex
     } else if (days >= 4) {
-      recommended = 'Weekly Pass (40€)';
+      recommended = `Weekly Pass (${formatPrice(PRICES.week)})`;
       cardIdx = 1; // Week
     } else {
-      recommended = `Daily Pass (${days * 10}€ total)`;
+      recommended = `Daily Pass (${formatPrice(days * PRICES.day)} total)`;
       cardIdx = 0; // Day
     }
 
@@ -331,7 +406,11 @@ function initStayCalculator() {
 
   slider.addEventListener('input', updateCalculator);
   updateCalculator();
+  refreshStayCalculator = updateCalculator;
 }
+
+// Called again when live prices arrive from OhMyDesk.
+let refreshStayCalculator = null;
 
 // ============================================================================
 // 7. Interactive Lightbox Modal (Gallery)
@@ -662,6 +741,7 @@ async function getAvailabilityState() {
       dates: dates,
       totalDesks: totalDesks,
       windowDays: bookingWindow.horizon,
+      prices: extractLivePrices(availability),
     };
   } catch (error) {
     console.error('Error calculating available dates:', error);
@@ -754,6 +834,7 @@ async function initAvailability() {
   if (container) renderHeroAvailability(container, state, texts);
   applyBookingCtaVisibility(state);
   renderSoldOutNotice(state, texts);
+  applyLivePrices(state.prices);
 }
 
 function renderHeroAvailability(container, state, texts) {
